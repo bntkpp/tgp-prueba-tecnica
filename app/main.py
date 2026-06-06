@@ -1,4 +1,5 @@
 """Punto de entrada de la API FastAPI: endpoints de salud y de leads."""
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -9,6 +10,12 @@ from app.db import get_session, init_db
 from app.llm import LLMError, generar_correo
 from app.models import Lead
 from app.schemas import LeadCrear, LeadRespuesta
+
+# Hace visibles los logger.info de la app (ej. latencia/tokens del LLM) en consola.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s - %(message)s",
+)
 
 
 @asynccontextmanager
