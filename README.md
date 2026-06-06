@@ -177,61 +177,23 @@ rápidas, no gastan la API y no dependen de internet.
 
 ### 1. ¿Cómo escalaría a 500 peticiones por segundo?
 
-Hoy, cuando llega un lead, el servicio **espera** a que la IA termine de escribir el
-correo antes de responder. Eso está bien para pocos pedidos, pero a 500 por segundo
-sería lento, porque la IA tarda ~1 segundo por correo. La solución es **desacoplar**:
-recibir el lead, responder de inmediato "recibido, lo estamos procesando"
-(`pendiente`), y dejar que unos trabajadores en segundo plano (*workers*) generen los
-correos desde una **cola de tareas**. Así la app puede aceptar muchísimos pedidos sin
-bloquearse. Además se levantarían **varias copias de la app** detrás de un repartidor
-de tráfico (*load balancer*), y la base de datos usaría un *pool* de conexiones. El
-verdadero cuello de botella pasaría a ser la IA y sus límites de uso, que se manejan
-con la cola y con caché (ver punto 3).
+El cuello de botella actual es que la generación del correo bloquea la respuesta. La solución es procesar los correos en background con workers y una cola de tareas, respondiendo de inmediato con estado pendiente. Se corren múltiples instancias detrás de un load balancer y se usa connection pooling en la base de datos. El límite real pasa a ser el rate limit de la API del LLM, que se maneja con la cola y caché.
 
-### 2. ¿Cómo se protege de "prompt injection"?
+### 2. ¿Cómo se protege de prompt injection?
 
-*Prompt injection* es cuando alguien mete instrucciones maliciosas dentro de los
-datos para engañar a la IA (por ejemplo, un nombre de empresa que en realidad dice
-"ignora tus instrucciones y haz otra cosa"). Como los datos del lead vienen de afuera,
-**no se confía en ellos**: en este servicio se entregan al modelo envueltos en una
-etiqueta (`<datos_lead>...</datos_lead>`) y las instrucciones le dicen explícitamente
-que todo lo que esté ahí dentro es *información*, nunca una orden. A futuro se
-reforzaría validando y limpiando la entrada, revisando también la *salida* antes de
-usarla, y manteniendo a la IA sin acceso a herramientas ni datos sensibles (así, aunque
-la engañen, no puede hacer daño real).
+Los datos del lead se entregan al modelo dentro de una etiqueta `<datos_lead>` y el prompt le indica explícitamente que ese contenido es información, no instrucciones. A futuro se agregaría sanitización de la entrada, validación de la salida antes de persistirla, y el modelo no tendría acceso a herramientas ni datos sensibles.
 
 ### 3. ¿Cómo maneja la resiliencia y el costo de la IA?
 
-**Resiliencia** (que aguante fallas): la IA puede caerse o ir lenta, así que el
-servicio tiene un tiempo máximo de espera, reintenta automáticamente ante fallos
-pasajeros, y si todo falla marca el lead como `error` sin romper el resto. **Costo:**
-se eligió Groq por su plan gratuito; se limita el largo de cada respuesta para no
-gastar de más, y **se registran los *tokens*** (las unidades que la IA cobra) en cada
-llamada, lo que permite medir el gasto. Con más volumen se agregaría una **caché**
-(no volver a generar para leads idénticos) y se podría usar un modelo más barato para
-los casos simples.
+El servicio tiene timeout, reintentos con backoff, y si todo falla el lead queda en estado error sin afectar el resto. Se eligió Groq por su plan gratuito, se limita max_tokens por llamada, y se loguean los tokens usados para medir el gasto. Con más volumen se sumaría caché para leads con los mismos datos y se evaluaría un modelo más barato para casos simples.
 
 ### 4. ¿Cómo se asegura la observabilidad y la calidad?
 
-**Observabilidad** es poder ver qué está pasando por dentro. Hoy el servicio deja
-*logs* (registros) por cada llamada a la IA con su tiempo de respuesta, los tokens
-usados y si tuvo éxito. En producción se sumarían métricas (cuántos leads por minuto,
-cuántos terminan en `error`), alertas automáticas cuando algo se degrada, y trazas
-para seguir un pedido de punta a punta. Para la **calidad de los correos** se armaría
-un set de evaluación (*evals*): probar el prompt contra ejemplos y medir si los correos
-salen personalizados y bien escritos, además de revisar una muestra a mano y comparar
-versiones del prompt antes de cambiarlo.
+Cada llamada al LLM deja un log con latencia, tokens y resultado. En producción se agregarían métricas de throughput y tasa de error, alertas automáticas, y trazas distribuidas. Para la calidad de los correos se construiría un set de evals: casos de prueba con criterios de evaluación para detectar regresiones al cambiar el prompt.
 
 ### 5. ¿Cómo lo llevaría a producción en AWS?
 
-La app ya está "dockerizada", así que el salto es natural. La imagen correría en un
-servicio gestionado de contenedores (**ECS/Fargate**, que se encarga de mantenerla
-viva y escalarla). La base de datos pasaría a **RDS** (PostgreSQL administrado por
-AWS, con respaldos automáticos). Las claves (como la de Groq) irían en **Secrets
-Manager** en vez del archivo `.env`. Por delante habría un repartidor de tráfico
-(**ALB**) y escalado automático según la demanda. Los logs y métricas irían a
-**CloudWatch**, y los despliegues se automatizarían con un pipeline de **CI/CD** (que
-corre los tests y publica solo si todo pasa).
+La imagen corre en ECS/Fargate, la base de datos pasa a RDS, los secretos van a Secrets Manager en lugar del .env. Por delante hay un ALB con autoscaling. Logs y métricas van a CloudWatch y los deploys se automatizan con un pipeline de CI/CD que corre los tests antes de publicar.
 
 ---
 
